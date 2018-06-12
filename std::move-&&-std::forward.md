@@ -25,6 +25,87 @@ decltype(auto) move(T&& param)
 ```
 std::move는 객체에 대한 [universal reference](https://github.com/jwvg0425/ModernCppStudy/wiki/item-24)를 취해서 해당 오브젝트에 대한 rvalue reference를 돌려준다. T&&가 반드시 rvalue reference를 의미하는 것이 아니다. 따라서 캐스팅을 하기 전 주어진 T타입으로부터 레퍼런스를 제거한 후 그 타입에 대한 rvalue reference로 캐스팅하여 리턴해줌으로써 항상 인자로 넘어온 객체의 rvalue reference를 리턴하도록 만들고 있다.
 
+```c++
+Widget& w;
+
+//이 경우 w의 타입이 Widget&(lvalue reference)이므로
+//타입 추론에 의해 T&&는 Widget&로 취급받는다.
+std::move(w);
+
+//위에서 언급한 C++ 14 스타일 간략한 std::move 구현 코드
+//위 호출에서 이 코드의 T와 T&&(param의 타입)는 모두 Widget&로 취급됨.
+template<typename T>
+decltype(auto) move(T&& param)
+{
+    //remove_reference_t<Widget&> = Widget
+    //remove_reference_t<Widget&>&& = Widget&&
+    //따라서 ReturnType = Widget&&
+    using ReturnType = remove_refernce_t<T>&&;
+
+    //Widget&&로 캐스팅해서 돌려주므로 객체에 대한 rvalue_reference가 됨
+    return static_cast<ReturnType>(param);
+}
+```
+
+std::move는 실제로 객체를 move시켜주는 것이 아니라는 점이 정말 중요하다. 계속 언급된 이야기지만 std::move는 단순히 rvalue reference로 캐스팅을 해줄 뿐이다. 즉, std::move는 실제로 move를 시켜주는 것이 아니라 단순히 move될 수 있는 조건만 갖추게 해주는 함수라는 것이다. 그리고 실제로도 rvalue reference로 인자를 넘겼다고 해서 무조건 move가 되는게 아니다. 아래 예제를 보자.
+
+```c++
+class Annotation
+{
+public:
+    explict Annotation(const std::string text)
+    : value(std::move(text))
+    { }
+
+private:
+    std::string value;
+}
+```
+이 클래스는 text의 값을 읽어서 복사해 저장한다. 즉, text의 값을 읽기만 하면 되므로 const 지정자를 붙이는 것이 적절해보인다.
+그리고 인자로 넘어온 text 값은 value 멤버에 저장하는 용도이므로 std::move를 이용해서 깔끔하게 이동을 시키면 속도도 빠르고 좋을 것 같다. 하지만, 이 경우 std::move를 쓴다해도 실제로 move 연산이 호출되지 않는다. 왜 그럴까?
+
+```c++
+class string
+{
+public:
+    ...
+    //string의 생성자 중 2가지 - 복사/이동
+    string(const string& rhs); //copy
+    string(string&& rhs); //move
+    ...
+};
+```
+Annotation에서 멤버를 초기화할 때 std::move(text)의 결과로 text는 const std::string&& 타입으로 캐스팅되게 된다. 하지만 위의 std::string 생성자에서도 알 수 있듯이 move 생성자는 std::string&&을 타입으로 받고(일반적으로 move 생성자는 이동시킨 후 값을 수정해야할 필요가 있기 때문에 인자에 const 지정을 하지 않는다), 이 const의 차이 때문에 move 생성자는 호출될 수가 없다. 반면 copy 생성자가 인자로 받는 const string&과 const string&&은 서로 호환이 되기 때문에 의도와는 다르게 copy 생성자가 호출되어버리는 것이다. 프로그램의 동작 자체는 copy든 move든 똑같기 때문에 실제로 move가 호출되는지 copy가 호출되는 지 찾기도 힘들다.
+
+따라서, 만약 move 연산을 허용하고 싶다면 객체의 타입으로 const를 지정해선 안되며, std::move는 단지 그게 move될 가능성이 있도록 만들어줄 뿐이지 실제로 move를 시키는 것도 move가 됨을 보장하는 것도 아니라는 점을 반드시 명심해야한다.
+
+## std::forward
+td::forward의 경우도 std::move와 그리 큰 차이는 없다. 다만 std::forward의 경우는 std::move와는 다르게 조건부로 rvalue reference로 캐스팅할 뿐이다. std::forward는 다음과 같이 universal reference 인자를 다른 함수로 전달하는 함수 템플릿에서 많이 쓰인다.
+
+```c++
+//lvalue, rvalue에 따라 다른 동작을 하는 함수
+void process(const Widget& lvalArg);
+void process(Widget&& rvalArg);
+
+template<typename T>
+void logAndProcess(T&& param)
+{
+    auto now = 
+        std::chrono::system_clock::now();
+
+    makeLogEntry("calling 'process'", now);
+    process(std::forward<T>(param));
+}
+
+//lvalue, rvalue 넘긴 인자에 따라 다른 process가 호출되어야 한다.
+logAndProcess(w);
+logAndProcess(std::move(w));
+```
+
+위와 같은 상황에서 std::forward는 넘어온 인자가 lvalue냐 rvalue냐에 따라 process에 적절한 인자를 넘겨주는 역할을 한다. 만약 std::forward 없이 param을 그냥 넘긴다면, 기본적으로 param은 함수의 인자고 따라서 lvalue이므로(이름이 있다) 무조건 lvalue를 인자로 받는 process가 호출이 될 것이다. 따라서 인자로 넘어온 param이 rvalue로 초기화 됐을 때만 rvalue reference로 캐스팅하고 그렇지 않으면 캐스팅하지 않아야한다. std::forward가 하는 일이 바로 이 것이다. std::forward는 인자가 rvalue로 초기화되었을 때에만 rvalue로 캐스팅해준다.
+
+std::forward는 인자로 넘어온 값이 rvalue로 초기화되었는지 아닌지를 판단하기 위해 template의 타입 인자 T를 활용한다. 이 T 타입 안에 인자로 넘어온 값이 rvalue인지 아닌지 판단할 수 있는 정보가 들어있고, std::forward는 그걸 이용해서 판단을 하는 것이다(그래서 std::forward의 템플릿 타입 인자로 T를 넘겨준다). 정확한 내용은 item 28에서 다룬다.
+
 # std::move / std::forward를 적재적소에 사용하자
 std::move는 인자를 무조건적으로 rvalue reference로 캐스팅하고, std::forward는 인자가 rvalue인지 체크해서 조건부로 rvalue reference로 변경한다.
 여기서 조심해야하는 사항은 **universial Reference**는 **std::move**를 사용해서 **안되고**, **rvalue reference**에는 **std::forward**를 사용해서는 **안된다**.
